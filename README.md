@@ -463,6 +463,8 @@ When the channel is idle, the two transports give the same results. See [bench/R
 
 `init_config/1` raises at startup if one of them is not loaded.
 
+The `compression:` option compresses each segment object. It is `:none` by default, `:zstd`, or `:gzip`. The backend adds `.zst` or `.gz` to the key. A read decodes by key, so one prefix can hold objects with different codecs.
+
 The backend uses [`req_s3`](https://hex.pm/packages/req_s3).
 
 - Each group commit uploads one segment object: `<prefix>/p<partition>/<offset>.wal`. The key is the first entry offset of the segment.
@@ -502,6 +504,14 @@ config = DurableBuffer.Backend.S3.init_config(bucket: "my-bucket", prefix: "buff
 DurableBuffer.Backend.S3.stream(config, partition, from: cursor, with_offsets: true)
 ```
 
+**Segments are compressed by default.** The uploader compresses each segment
+before its PUT, with zstd (level 1) on OTP 28 and later and gzip before. The
+codec is part of the key: `<offset>.wal.zst`, `<offset>.wal.gz`, or
+`<offset>.wal` with `compression: :none`. Local files stay uncompressed, so
+compression adds nothing to the append path. On log-like JSON lines zstd
+stores about 6x less. A processor needs no codec setting: `Backend.S3` picks
+the decoder from each key.
+
 The processor keeps its own cursor, like any other consumer.
 `Backend.Tiered.uploaded/2` returns the offset through which S3 has a
 partition's data.
@@ -535,7 +545,8 @@ open it, the reader gets that segment from S3.
 tail of the highest file, queues segments that are not uploaded yet, and
 starts a new segment at the next commit.
 
-**Retention** applies to the S3 tier through the `Backend.S3` rules. A trim
+**Retention** applies to the S3 tier through the `Backend.S3` rules, so
+`retention_bytes` counts compressed bytes. A trim
 never deletes a segment that is not uploaded yet.
 
 | Option | Default | Meaning |
@@ -543,6 +554,7 @@ never deletes a segment that is not uploaded yet.
 | `:dir` | required | Local segment directory |
 | `:bucket`, `:prefix`, `:req_options` | as `Backend.S3` | The S3 target |
 | `:ack` | `:local` | `:local` or `:remote`, see above |
+| `:compression` | `:zstd` on OTP 28+, else `:gzip` | Codec for uploaded segments: `:zstd`, `:gzip` or `:none` |
 | `:fsync` | `true` for `:local`, `false` for `:remote` | `datasync` each commit |
 | `:segment_bytes` | 64 MiB | Seal the active segment at this size |
 | `:segment_ms` | 60 s | Seal a non-empty active segment at this age |
@@ -576,7 +588,7 @@ mix run bench/replica_bench.exs                      # REPLICAS=2 ACK=all|quorum
 mix run bench/s3_bench.exs                           # fake S3, S3_SIM_LATENCY_MS=30
 S3_BENCH_BUCKET=my-bucket mix run bench/s3_bench.exs # real S3 (AWS_* env vars)
 mix run bench/writer_framing_bench.exs               # CALLERS=64 APPENDS=2000 PAYLOAD_KB=256
-ACK=local SEGMENT_MS=1000 mix run bench/tiered_bench.exs  # ACK=local|remote SEGMENT_MS SEGMENT_BYTES
+ACK=local SEGMENT_MS=1000 mix run bench/tiered_bench.exs  # ACK=local|remote COMPRESSION SEGMENT_MS SEGMENT_BYTES
 ```
 
 Each backend script prints these results:
